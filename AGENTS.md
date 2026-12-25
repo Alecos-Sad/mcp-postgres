@@ -2,33 +2,39 @@
 
 ## Структура проекта
 
-Сервер на Java 21 и Quarkus предоставляет инструменты PostgreSQL по MCP через `stdio`.
+Сервер на Java 25 и Spring Boot предоставляет инструменты PostgreSQL по MCP через `stdio`.
 Клиент запускает процесс и обменивается с ним сообщениями JSON-RPC. Выводите в
-`stdout` только сообщения протокола. Для диагностики используйте логирование Quarkus.
+`stdout` только сообщения протокола. Для диагностики используйте файловое логирование Logback.
 
-- Инструменты и JDBC-код находятся в `src/main/java/by/sadovnick/PostgresMCPServer.java`.
-- Настройки упаковки и логирования находятся в `src/main/resources/application.properties`.
-- Зависимости объявляйте в `build.gradle`. Плагин и BOM Quarkus используют одно
-  свойство `quarkusVersion` из `gradle.properties`. Версию PostgreSQL JDBC задаёт BOM.
+- Код находится в `src/main/java/by/sadovnick/`. Точка входа — `McpPostgresApplication`.
+- `PostgresTools` регистрирует инструменты, `JdbcConfiguration` и `JdbcProperties` задают профиль.
+  `ConnectionFactory` открывает соединения, `MetadataService` читает метаданные,
+  `QueryService` выполняет SQL, `ResultFormatter` формирует JSON и Markdown.
+- Транспорт и логирование задают `application.properties` и `logback-spring.xml` в `src/main/resources/`.
+- Зависимости и упаковку задавайте в `build.gradle`, версии Spring Boot и Spring AI в `gradle.properties`.
+  Используйте BOM Spring Boot для PostgreSQL JDBC и BOM Spring AI для MCP.
 
 ## Сборка и запуск
 
-Выполняйте команды из корня проекта с JDK 21 и Gradle Wrapper.
+Выполняйте команды из корня проекта с JDK 25 и Gradle Wrapper.
 
 - `./gradlew clean build` собирает исполняемый JAR в `build/` и копирует его в корень.
   Git отслеживает корневой JAR. После сборки проверьте `git status --short`, чтобы
   отличить изменения исходников от обновления бинарного файла.
-- `./gradlew test` запускает JVM-тесты. Статус `NO-SOURCE` означает, что тестов нет.
-  Новые тесты на JUnit Jupiter размещайте в `src/test/java/by/sadovnick/`.
-  Используйте `@QuarkusTest`, если тесту нужен контекст Quarkus.
+- `./gradlew bootJar` собирает кандидат в `build/` и оставляет корневой JAR без изменений.
+- `./gradlew test` запускает JVM-тесты без БД. Новые тесты на JUnit Jupiter размещайте
+  в `src/test/java/by/sadovnick/`.
+- `./gradlew postgresTest` проверяет семь инструментов на локальной БД. Нужны доступная
+  таблица и `jdbc.max_long_data=100`. По умолчанию тест использует JAR из `build/`.
+  Для проверки корневой копии задайте `MCP_JAR`, для отдельного файла стендов — `MCP_CONFIG`.
 
-Для локальной проверки убедитесь, что PostgreSQL запущен. В корневом
-`stands.properties` задайте `%local.jdbc.url`, `%local.jdbc.user` и `%local.jdbc.password`.
+Для локальной проверки убедитесь, что PostgreSQL запущен. В секции `spring.config.activate.on-profile=local`
+файла `stands.properties` задайте `jdbc.url`, `jdbc.user` и `jdbc.password`.
 Для каждого стенда используйте явный профиль. Не добавляйте общие значения подключения
-без префикса профиля. Файл исключён из Git. Не публикуйте пароли в примерах и логах.
+вне секций. Разделяйте секции строкой `#---`. Файл исключён из Git. Не публикуйте пароли в примерах и логах.
 
 ```bash
-bash run.sh -Dquarkus.profile=local -Dquarkus.config.locations=stands.properties \
+bash run.sh -Dspring.profiles.active=local -Dspring.config.additional-location=file:./stands.properties \
   -jar mcp-postgres-1.0.0-runner.jar
 ```
 
@@ -38,8 +44,9 @@ bash run.sh -Dquarkus.profile=local -Dquarkus.config.locations=stands.properties
 ## Контракт MCP
 
 Сохраняйте внешние имена инструментов, аргументы и форматы ответов при рефакторинге.
-Задавайте имена через `@Tool(name = ...)` и `@ToolArg(name = ...)`, если они отличаются
-от Java-имён. Параметры подключения `user`, `password` и `url` необязательны.
+Задавайте имена через `@McpTool` и проверяйте имена параметров `@McpToolParam`
+в реальном ответе `tools/list`. Два инструмента с `max_rows` используют явные схемы
+`SyncToolSpecification`. Параметры подключения `user`, `password` и `url` необязательны.
 
 | Инструмент | Поведение |
 | --- | --- |
@@ -54,6 +61,25 @@ bash run.sh -Dquarkus.profile=local -Dquarkus.config.locations=stands.properties
 В результатах SQL все значения, кроме `NULL`, передаются как строки. SQL `NULL` становится
 `null` в JSON и пустой ячейкой в Markdown. Настройка `jdbc.max_long_data` ограничивает
 длину значения одной ячейки, по умолчанию до 100 символов.
+
+## JDBC и диагностика
+
+- `withConnection` открывает отдельное соединение на каждый вызов инструмента.
+  Не распределяйте одну транзакцию между несколькими вызовами MCP.
+- Для описания таблицы используйте `connection.getMetaData()` (`DatabaseMetaData`).
+  Для заголовков результата используйте `rows.getMetaData()` (`ResultSetMetaData`).
+  При изменении форматирования проверьте псевдонимы и пустую выборку, например
+  `SELECT 1 AS "bundleId" WHERE FALSE`. В JSON ожидается `[]`, в Markdown — заголовок
+  `bundleId` и разделитель.
+- `runQuery` вызывает `Statement.executeQuery()` и ожидает набор строк. В примерах
+  изменения данных используйте `RETURNING`. Область обновления задаёт `WHERE`.
+  Лимит `max_rows` применяется при форматировании и не ограничивает число изменённых строк.
+- Для подробного журнала передайте `-Dlogging.level.by.sadovnick=DEBUG` перед `-jar`.
+  Связывайте события по `[call=N]` в `jdbc-server.log`. Этот номер назначает сервер
+  независимо от JSON-RPC `id`. Не выводите SQL, данные строк и параметры подключения в журнал.
+- В [DISCRIBE.md](DISCRIBE.md#jdbc-metadata) разобраны вызовы и реальные запросы pgJDBC.
+  При обновлении драйвера учитывайте, что SQL и число обращений к каталогам зависят
+  от версии и кэша соединения. Трассировка `Bind` может содержать значения параметров.
 
 ## Проверка изменений
 
@@ -74,8 +100,8 @@ bash run.sh -Dquarkus.profile=local -Dquarkus.config.locations=stands.properties
 
 В ответе с `id=3` поле `result.content[0].text` должно содержать `[{"ok":"1"}]`.
 При изменениях общей логики проверьте все семь инструментов. Включите в проверку
-метаданные доступной таблицы,
-`max_rows`, пустую выборку и `NULL`. Проверьте, что `SELECT 1 / 0` возвращает
+метаданные доступной таблицы, `max_rows`, пустую выборку и `NULL`.
+Проверьте, что `SELECT 1 / 0` возвращает
 `isError: true`, а следующий `SELECT 1` в той же сессии проходит.
 
 ## Стиль и ревью

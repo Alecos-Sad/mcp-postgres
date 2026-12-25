@@ -1,6 +1,6 @@
 plugins {
     id 'java'
-    id 'io.quarkus' version "${quarkusVersion}"
+    id 'org.springframework.boot' version "${springBootVersion}"
 }
 
 group = 'by.sadovnick'
@@ -8,12 +8,11 @@ version = '1.0.0'
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
+        languageVersion = JavaLanguageVersion.of(25)
     }
 }
 
 repositories {
-    mavenLocal()
     mavenCentral()
 }
 
@@ -22,26 +21,49 @@ configurations.configureEach {
 }
 
 dependencies {
-    implementation enforcedPlatform("io.quarkus.platform:quarkus-bom:${quarkusVersion}")
-    implementation 'io.quarkus:quarkus-jackson'
-    implementation 'io.quarkiverse.mcp:quarkus-mcp-server-stdio:1.0.0.Beta4'
-
+    implementation enforcedPlatform("org.springframework.boot:spring-boot-dependencies:${springBootVersion}")
+    implementation platform("org.springframework.ai:spring-ai-bom:${springAiVersion}")
+    implementation 'org.springframework.ai:spring-ai-starter-mcp-server'
+    implementation 'org.springframework.boot:spring-boot-starter-json'
     runtimeOnly 'org.postgresql:postgresql'
 
-    testImplementation 'io.quarkus:quarkus-junit5'
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 test {
-    useJUnitPlatform()
-    systemProperty 'java.util.logging.manager', 'org.jboss.logmanager.LogManager'
+    useJUnitPlatform { excludeTags 'postgres' }
 }
 
-tasks.named('quarkusBuild') {
-    def runnerJar = "${project.name}-${project.version}-runner.jar"
-    outputs.file(layout.projectDirectory.file(runnerJar))
+tasks.register('postgresTest', Test) {
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform { includeTags 'postgres' }
+    outputs.upToDateWhen { false }
+    testLogging.showStandardStreams = true
+}
+
+jar {
+    enabled = false
+}
+
+bootJar {
+    archiveClassifier = 'runner'
+    destinationDirectory = layout.buildDirectory
+}
+
+tasks.withType(Test).configureEach {
+    dependsOn bootJar
+    systemProperty 'server.jar', bootJar.archiveFile.get().asFile.absolutePath
+}
+
+tasks.named('build') {
+    def runner = bootJar.archiveFile
+    outputs.file(layout.projectDirectory.file(bootJar.archiveFileName))
+    inputs.file(runner)
     doLast {
         copy {
-            from layout.buildDirectory.file(runnerJar)
+            from runner
             into layout.projectDirectory
         }
     }

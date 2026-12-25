@@ -40,3 +40,4 @@ stands.properties
 /.quarkus/cli/plugins/
 # TLS Certificates
 .certs/
+jdbc-server.log

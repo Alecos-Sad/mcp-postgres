@@ -1,6 +1,6 @@
 # mcp-postgres
 
-MCP-сервер для PostgreSQL на Java 21 и Quarkus. Через него MCP-клиент может
+MCP-сервер для PostgreSQL на Java 25 и Spring Boot с Spring AI MCP Server. Через него MCP-клиент может
 посмотреть схемы и таблицы, узнать типы столбцов и связи между таблицами,
 выполнить SQL-запрос и получить результат в JSON или Markdown.
 
@@ -12,7 +12,7 @@ JSON-RPC через стандартные потоки ввода и вывод
 
 ## Сборка
 
-Понадобятся JDK 21 и Bash. В проект входит Gradle Wrapper. Для выполнения
+Понадобятся JDK 25 и Bash. В проект входит Gradle Wrapper. Для выполнения
 запросов нужен доступ к запущенному PostgreSQL.
 
 В корне проекта проверьте версию Java и запустите чистую сборку.
@@ -24,15 +24,23 @@ java -version
 
 Gradle скопирует `mcp-postgres-1.0.0-runner.jar` из `build/` в корень проекта.
 Если вы меняли версию в [build.gradle](build.gradle), используйте новое имя файла
-при запуске. Версия Quarkus задаётся в [gradle.properties](gradle.properties).
+при запуске. Версии Spring Boot и Spring AI задаются в [gradle.properties](gradle.properties).
 
-**Зачем нужен `uber-jar`?** Параметр `quarkus.package.jar.type=uber-jar` в
-[application.properties](src/main/resources/application.properties) упаковывает
-сервер и его зависимости, включая драйвер PostgreSQL, в один исполняемый JAR.
-Для запуска на другой машине с Java 21 достаточно перенести этот JAR и
-[run.sh](run.sh), а параметры подключения настроить отдельно. По умолчанию
-Quarkus использует [формат `fast-jar`](https://quarkus.io/guides/gradle-tooling/#using-fast-jar),
-для которого требуется весь каталог `build/quarkus-app/`.
+Для проверки кандидата выполните `./gradlew bootJar`. Задача создаёт исполняемый
+JAR в `build/` со всеми зависимостями, включая драйвер PostgreSQL. Корневая копия
+обновляется при успешном выполнении `./gradlew build`. Для переноса сервера
+понадобятся этот JAR, [run.sh](run.sh), Java 25 и внешний файл настроек.
+
+На macOS можно выбрать JDK 25 для текущего терминала следующими командами.
+
+```bash
+export JAVA_HOME="$(/usr/libexec/java_home -v 25)"
+export PATH="$JAVA_HOME/bin:$PATH"
+java -version
+```
+
+Скрипт запускает `java` из PATH. Проверьте PATH самого MCP-клиента, если он
+запускается отдельно от терминала.
 
 ## Подключение к БД
 
@@ -51,27 +59,36 @@ cp -n stands-example.properties stands.properties
 
 ### 2. Выберите профиль
 
+При переходе с Quarkus сохраните прежний файл для отката. Для каждой группы
+ключей замените префикс `%local.`, `%dev.` или `%ift.` одной строкой
+`spring.config.activate.on-profile=<имя>` в начале секции. Между секциями
+оставляйте отдельную строку `#---` без соседних комментариев, как в шаблоне.
+Замените старые параметры `-Dquarkus.*` в клиенте по примеру ниже.
+Указывайте ровно один профиль. При отсутствии секции или URL запуск завершится
+с ошибкой.
+
 В шаблоне есть три профиля. Настройте только тот, с которым будете работать.
 
 | Окружение | Параметр запуска | Переменная с паролем |
 | --- | --- | --- |
-| Локальная база | `-Dquarkus.profile=local` | `MCP_DB_PASSWORD` |
-| Разработка | `-Dquarkus.profile=dev` | `MCP_DEV_DB_PASSWORD` |
-| Интеграционное тестирование | `-Dquarkus.profile=ift` | `MCP_IFT_DB_PASSWORD` |
+| Локальная база | `-Dspring.profiles.active=local` | `MCP_DB_PASSWORD` |
+| Разработка | `-Dspring.profiles.active=dev` | `MCP_DEV_DB_PASSWORD` |
+| Интеграционное тестирование | `-Dspring.profiles.active=ift` | `MCP_IFT_DB_PASSWORD` |
 
 В примерах запуска ниже выбран профиль `local`. Его настройки в шаблоне
 рассчитаны на базу `demo` и пользователя `mcp_reader`.
 
 ```properties
-%local.jdbc.url=jdbc:postgresql://localhost:5432/demo
-%local.jdbc.user=mcp_reader
-%local.jdbc.password=${MCP_DB_PASSWORD}
-%local.jdbc.max_long_data=100
+spring.config.activate.on-profile=local
+jdbc.url=jdbc:postgresql://localhost:5432/demo
+jdbc.user=mcp_reader
+jdbc.password=${MCP_DB_PASSWORD}
+jdbc.max_long_data=100
 ```
 
 Замените адрес, порт, имя базы и пользователя на свои. Если PostgreSQL работает
 в Docker, а сервер запускается на хосте, укажите опубликованный порт контейнера.
-Сохраните префикс профиля у каждого параметра. Необязательный `jdbc.max_long_data`
+Храните параметры внутри секции выбранного профиля. Необязательный `jdbc.max_long_data`
 по умолчанию ограничивает каждое значение в результатах SQL первыми 100 символами.
 
 ### 3. Передайте пароль
@@ -111,8 +128,8 @@ export MCP_DB_PASSWORD
       "command": "bash",
       "args": [
         "/path/to/mcp-postgres/run.sh",
-        "-Dquarkus.profile=local",
-        "-Dquarkus.config.locations=stands.properties",
+        "-Dspring.profiles.active=local",
+        "-Dspring.config.additional-location=file:./stands.properties",
         "-jar",
         "mcp-postgres-1.0.0-runner.jar"
       ]
@@ -131,7 +148,7 @@ export MCP_DB_PASSWORD
 Запустите ту же конфигурацию из корня проекта.
 
 ```bash
-bash run.sh -Dquarkus.profile=local -Dquarkus.config.locations=stands.properties \
+bash run.sh -Dspring.profiles.active=local -Dspring.config.additional-location=file:./stands.properties \
   -jar mcp-postgres-1.0.0-runner.jar
 ```
 
@@ -280,11 +297,24 @@ bash run.sh -Dquarkus.profile=local -Dquarkus.config.locations=stands.properties
 
 | Симптом | Что проверить |
 | --- | --- |
-| Процесс завершился при запуске | Проверьте `java -version`, имя JAR, расположение `stands.properties` и соответствие профиля префиксу настроек. |
+| Процесс завершился при запуске | Проверьте `java -version`, имя JAR, расположение `stands.properties` и наличие секции активного профиля. |
 | Сервер запустился и ждёт ввода | Для ручного запуска отправьте `initialize`. При работе через клиент проверьте, что выбран транспорт `stdio`. |
 | `tools/list` работает, но запрос к БД завершается ошибкой | Соединение открывается при вызове инструмента. Проверьте хост, порт, имя базы, права роли и доступность переменной с паролем. |
 | В ответе пришло `result.isError: true` | Прочитайте `result.content[0].text`, исправьте запрос и повторите вызов с новым `id` в той же сессии. |
-| Текст в ячейках обрезан | Увеличьте `%local.jdbc.max_long_data` для активного профиля и перезапустите процесс. |
+| Текст в ячейках обрезан | Увеличьте `jdbc.max_long_data` для активного профиля и перезапустите процесс. |
 
+Spring Boot работает без баннера и HTTP-порта. В stdout идут только сообщения JSON-RPC.
 Логи текущего запуска записываются в `jdbc-server.log` в корне проекта.
 При каждом старте [run.sh](run.sh) удаляет предыдущий лог.
+
+## Проверки
+
+`./gradlew test` запускает JVM-тесты без подключения к БД. Для проверки всех семи
+инструментов запустите `./gradlew postgresTest` с настроенным профилем `local`,
+доступной таблицей и стандартным ограничением длины ячейки 100. Клиент выполняет
+только запросы на чтение. Без файла настроек проверка завершится с ошибкой.
+
+Путь к файлу можно задать через `MCP_CONFIG` (по умолчанию `stands.properties`),
+тайм-аут ответа в секундах через `MCP_TIMEOUT` (по умолчанию 15). Для проверки
+конкретного JAR укажите `MCP_JAR` и `MCP_JAVA_HOME`. Для сравнения с исходной
+версией укажите также `MCP_LEGACY=true` и путь к файлу старого формата.
